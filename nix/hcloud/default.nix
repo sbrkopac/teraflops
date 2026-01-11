@@ -307,7 +307,7 @@ in
           private_key = lib.mkIf (config.resource.tls_private_key.teraflops or null != null) (tf.ref "each.value.provisionSSHKey ? tls_private_key.teraflops.private_key_openssh : null");
 
           file = {
-            source = ./system-info.sh;
+            source = ../common/system-info.sh;
             destination = "/run/system-info.sh";
             permissions = "0755";
           };

@@ -1,23 +1,28 @@
-{ tf, outputs, resources, lib, ... }:
+{ config, tf, outputs, resources, lib, ... }:
 let
   nodes' = lib.filterAttrs (_: node: node.targetEnv == "linode") (outputs.teraflops.nodes or {});
 in
 {
-  defaults = { name, config, pkgs, lib, ... }: with lib; {
-    options.deployment.linode = mkOption {
-      type = with types; nullOr (submodule {
-        freeformType = (pkgs.formats.json {}).type;
+  defaults = { name, config, pkgs, lib, ... }:
+  let
+    osConfig = config;
+    format = pkgs.formats.json { };
+  in
+  {
+    options.deployment.linode = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        freeformType = format.type;
         options = {
-          label = mkOption {
-            type = types.str;
+          label = lib.mkOption {
+            type = lib.types.str;
             default = name;
             description = ''
               The Linode's label is for display purposes only.
             '';
           };
 
-          type = mkOption {
-            type = types.str;
+          type = lib.mkOption {
+            type = lib.types.str;
             example = "g6-nanode-1";
             description = ''
               The Linode type defines the pricing, CPU, disk, and RAM specs of the instance. See
@@ -25,8 +30,8 @@ in
             '';
           };
 
-          region = mkOption {
-            type = types.str;
+          region = lib.mkOption {
+            type = lib.types.str;
             example = "us-east";
             description = ''
               This is the location where the Linode is deployed. See all regions
@@ -44,50 +49,50 @@ in
       '';
     };
 
-    options.fileSystems = let osConfig = config; in mkOption {
-      type = with types; attrsOf (submodule ({ config, ... }: let fsConfig = config; in {
-        options.linode = mkOption {
-          type = with types; nullOr (submodule ({ config, ... }: {
-            freeformType = (pkgs.formats.json {}).type;
+    options.fileSystems = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule ({ config, ... }: let fsConfig = config; in {
+        options.linode = lib.mkOption {
+          type = lib.types.nullOr (lib.types.submodule {
+            freeformType = format.type;
             options = {
-              label = mkOption {
-                type = types.str;
+              label = lib.mkOption {
+                type = lib.types.str;
                 default = fsConfig.label;
-                defaultText = literalExpression "fileSystems.<name>.label";
+                defaultText = lib.literalExpression "fileSystems.<name>.label";
                 description = ''
                   The label of the Linode Volume.
                 '';
               };
 
-              region = mkOption {
-                type = types.str;
+              region = lib.mkOption {
+                type = lib.types.str;
                 default = osConfig.deployment.linode.region;
-                defaultText = literalExpression "config.deployment.linode.region";
+                defaultText = lib.literalExpression "config.deployment.linode.region";
                 description = ''
                   The region where this volume will be deployed.
                 '';
               };
 
-              size = mkOption {
-                type = types.ints.between 10 10240;
+              size = lib.mkOption {
+                type = lib.types.ints.between 10 10240;
                 description = ''
                   Size of the Volume in GB.
                 '';
               };
 
-              linode_id = mkOption {
+              linode_id = lib.mkOption {
                 internal = true;
                 default = tf.ref "linode_instance.${name}.id";
               };
             };
-          }));
+          });
           default = null;
           description = ''
             Provides a Linode Volume resource.
           '';
         };
 
-        config = mkIf (config.linode != null) {
+        config = lib.mkIf (config.linode != null) {
           autoFormat = true;
           autoResize = true;
 
@@ -96,7 +101,7 @@ in
       }));
     };
 
-    config = mkIf (config.deployment.targetEnv == "linode") {
+    config = lib.mkIf (config.deployment.targetEnv == "linode") {
       deployment.targetHost = if resources != null
         then resources.linode_instance.${name}.ip_address
         else tf.ref "linode_instance.${name}.ip_address";
@@ -104,18 +109,20 @@ in
       fileSystems."/" = {
         fsType = "ext4";
         label = "linode-root";
-        device = mkOverride 51 "/dev/disk/by-label/linode-root";
+        device = lib.mkOverride 51 "/dev/disk/by-label/linode-root";
       };
 
       swapDevices = [
         { label = "linode-swap"; }
       ];
 
+      services.openssh.enable = true;
+
       # terraform: resource.linode_instance
       deployment.linode = {
         image = "linode/ubuntu22.04";
 
-        authorized_keys = optionals config.deployment.provisionSSHKey [
+        authorized_keys = lib.optionals config.deployment.provisionSSHKey [
           (tf.ref "trimspace(tls_private_key.teraflops.public_key_openssh)")
         ];
 
@@ -123,14 +130,14 @@ in
           type = "ssh";
           user = config.deployment.targetUser;
           host = config.deployment.targetHost;
-          port = mkIf (config.deployment.targetPort != null) config.deployment.targetPort;
-          private_key = mkIf config.deployment.provisionSSHKey (tf.ref "tls_private_key.teraflops.private_key_openssh");
+          port = lib.mkIf (config.deployment.targetPort != null) config.deployment.targetPort;
+          private_key = lib.mkIf config.deployment.provisionSSHKey (tf.ref "tls_private_key.teraflops.private_key_openssh");
         };
 
         provisioner.remote-exec = {
           inline = [
             "hostnamectl hostname nixos" # ensure 'networking.hostName' isn't "localhost"
-            "curl https://raw.githubusercontent.com/elitak/nixos-infect/master/nixos-infect | NIX_CHANNEL=nixos-24.05 NO_REBOOT=true bash 2>&1 | tee /tmp/infect.log"
+            "curl https://raw.githubusercontent.com/elitak/nixos-infect/5ef3f953d32ab92405b280615718e0b80da2ebe6/nixos-infect | PROVIDER=linode NIX_CHANNEL=nixos-25.05 NO_REBOOT=true bash 2>&1 | tee /tmp/infect.log"
             "shutdown -r +0"
           ];
         };
@@ -144,19 +151,68 @@ in
         source = "linode/linode";
         version = ">= 2.13.0";
       };
+      ssh = {
+        source = "loafoe/ssh";
+        version = ">= 2.7.0";
+      };
     };
   };
 
-  resource = { nodes, pkgs, lib, ... }: with lib;
+  resource = { nodes, lib, ... }:
     let
-      nodes' = filterAttrs (_: node: node.config.deployment.targetEnv == "linode") nodes;
-      data = foldr (a: b: a // b) {} (attrValues (mapAttrs dataFn nodes'));
-      dataFn = name: node: mapAttrs' (_: fs: nameValuePair fs.linode.label fs.linode) (filterAttrs (_: fs: fs.linode != null) node.config.fileSystems);
+      nodes' = lib.filterAttrs (_: node: node.config.deployment.targetEnv == "linode") nodes;
+      data = lib.foldr (a: b: a // b) {} (lib.attrValues (lib.mapAttrs dataFn nodes'));
+      dataFn = name: node: lib.mapAttrs' (_: fs: lib.nameValuePair fs.linode.label fs.linode) (lib.filterAttrs (_: fs: fs.linode != null) node.config.fileSystems);
     in
     {
-      linode_instance = mapAttrs (_: node: node.config.deployment.linode) nodes';
+      linode_instance = lib.mapAttrs (_: node: node.config.deployment.linode) nodes';
       linode_volume = data;
+
+      # NOTE: the linode terraform provider doesn't provide enough information to properly configure a node
+      # so the extra data needed can be queried on the server during bootstrap and stored in terraform state
+      #
+      # system-info.sh will provide a list of modules to import on the associated node based on the work
+      # done by nixos-infect
+      ssh_resource.teraflops = {
+        for_each = tf.toMap (lib.mapAttrs (_: v: {
+          # filter down to relevant options only to avoid bloating generated terraform json
+          inherit (v.config.deployment)
+            targetUser
+            targetHost
+            targetPort
+            provisionSSHKey
+          ;
+        }) nodes');
+
+        # NOTE: this ssh_resource should be used purely as a bootstrap step, not to be updated over time
+        # therefore any changes to the script shouldn't cause the script to run again
+        lifecycle.ignore_changes = [
+          "file"
+        ];
+
+        user = tf.ref "each.value.targetUser";
+        host = tf.ref "each.value.targetHost";
+        port = tf.ref "each.value.targetPort";
+        private_key = lib.mkIf (config.resource.tls_private_key.teraflops or null != null) (tf.ref "each.value.provisionSSHKey ? tls_private_key.teraflops.private_key_openssh : null");
+
+        file = {
+          source = ../common/system-info.sh;
+          destination = "/run/system-info.sh";
+          permissions = "0755";
+        };
+
+        commands = [
+          "/run/system-info.sh"
+        ];
+
+        # since `depends_on` requires a static value unfortunately we are forced to
+        # depend on all nodes being provisioned before we can start querying via ssh
+        depends_on = lib.mapAttrsToList (name: _: "linode_instance.${name}") nodes';
+      };
     };
-} // lib.mapAttrs (_: node: { modulesPath, ... }: {
-  imports = [ "${modulesPath}/virtualisation/linode-config.nix" ];
+} // lib.mapAttrs (name: node: { modulesPath, ... }: {
+  imports = [
+    (modulesPath + "/profiles/qemu-guest.nix")
+    (modulesPath + "/profiles/minimal.nix")
+  ] ++ builtins.fromJSON (resources.ssh_resource.teraflops.${name}.result or "[]");
 }) nodes'

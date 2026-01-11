@@ -1,21 +1,25 @@
-{ tf, outputs, resources, lib, ... }:
+{ config, tf, outputs, resources, lib, ... }:
 let
   nodes' = lib.filterAttrs (_: node: node.targetEnv == "lxd") (outputs.teraflops.nodes or {});
 in
 {
-  defaults = { name, config, pkgs, lib, ... }: with lib; {
-    options.deployment.lxd = mkOption {
-      type = with types; nullOr (submodule {
-        freeformType = (pkgs.formats.json {}).type;
+  defaults = { name, config, pkgs, lib, ... }:
+  let
+    format = pkgs.formats.json { };
+  in
+  {
+    options.deployment.lxd = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        freeformType = format.type;
         options = {
-          name = mkOption {
-            type = types.str;
+          name = lib.mkOption {
+            type = lib.types.str;
             default = name;
             description = "Name of the instance.";
           };
 
-          image = mkOption {
-            type = types.str;
+          image = lib.mkOption {
+            type = lib.types.str;
             description = ''
               Base image from which the instance will be created. Must specify
               a NixOS image accessible from the provider remote.
@@ -29,7 +33,7 @@ in
       '';
     };
 
-    config = mkIf (config.deployment.targetEnv == "lxd") {
+    config = lib.mkIf (config.deployment.targetEnv == "lxd") {
       deployment.targetHost = if resources != null
         then resources.lxd_instance.${config.deployment.lxd.name}.ipv6_address
         else tf.ref "lxd_instance.${config.deployment.lxd.name}.ipv6_address";
@@ -39,11 +43,11 @@ in
       # terraform: resource.lxd_instance
       deployment.lxd = {
         config = {
-          "boot.autostart" = mkDefault true;
-          "security.privileged" = mkDefault true;
+          "boot.autostart" = lib.mkDefault true;
+          "security.privileged" = lib.mkDefault true;
         };
 
-        file = mkIf config.deployment.provisionSSHKey [
+        file = lib.mkIf config.deployment.provisionSSHKey [
           {
             content = tf.ref "tls_private_key.teraflops.public_key_openssh";
             target_path = "/root/.ssh/authorized_keys";
@@ -61,16 +65,56 @@ in
         source = "terraform-lxd/lxd";
         version = ">= 2.0.0";
       };
+      ssh = {
+        source = "loafoe/ssh";
+        version = ">= 2.7.0";
+      };
     };
   };
 
-  resource = { nodes, pkgs, lib, ... }: with lib;
+  resource = { nodes, lib, ... }:
     let
-      nodes' = filterAttrs (_: node: node.config.deployment.targetEnv == "lxd") nodes;
+      nodes' = lib.filterAttrs (_: node: node.config.deployment.targetEnv == "lxd") nodes;
     in
     {
-      lxd_instance = mapAttrs (_: node: node.config.deployment.lxd) nodes';
+      lxd_instance = lib.mapAttrs (_: node: node.config.deployment.lxd) nodes';
+
+      # NOTE: system-info.sh gathers configuration from the running NixOS instance
+      # For native NixOS images, this may return minimal config but ensures consistency
+      ssh_resource.teraflops = {
+        for_each = tf.toMap (lib.mapAttrs (_: v: {
+          inherit (v.config.deployment)
+            targetUser
+            targetHost
+            targetPort
+            provisionSSHKey
+          ;
+        }) nodes');
+
+        lifecycle.ignore_changes = [
+          "file"
+        ];
+
+        user = tf.ref "each.value.targetUser";
+        host = tf.ref "each.value.targetHost";
+        port = tf.ref "each.value.targetPort";
+        private_key = lib.mkIf (config.resource.tls_private_key.teraflops or null != null) (tf.ref "each.value.provisionSSHKey ? tls_private_key.teraflops.private_key_openssh : null");
+
+        file = {
+          source = ../common/system-info.sh;
+          destination = "/run/system-info.sh";
+          permissions = "0755";
+        };
+
+        commands = [
+          "/run/system-info.sh"
+        ];
+
+        depends_on = lib.mapAttrsToList (name: _: "lxd_instance.${name}") nodes';
+      };
     };
-} // lib.mapAttrs (_: node: { modulesPath, ... }: {
-  imports = [ "${modulesPath}/virtualisation/lxc-container.nix" ];
+} // lib.mapAttrs (name: node: { modulesPath, ... }: {
+  imports = [
+    (modulesPath + "/virtualisation/lxc-container.nix")
+  ] ++ builtins.fromJSON (resources.ssh_resource.teraflops.${name}.result or "[]");
 }) nodes'
